@@ -57,6 +57,7 @@ try {
 let miUsuario = localStorage.getItem('dvhome_mi_usuario') || "Marcos";
 let vistaTurnos = 'agenda';
 let fechaCalendario = new Date();
+let fechaCalendarioDetalle = new Date();
 
 document.addEventListener('DOMContentLoaded', () => {
     try {
@@ -324,30 +325,42 @@ document.getElementById('btn-eliminar-registro').addEventListener('click', async
 // SISTEMA DE TURNOS Y CALENDARIO (SOLUCIÓN AL VIAJE EN EL TIEMPO)
 // =========================================================================
 
-// Esta función lee la fecha de Google, la transforma a la zona horaria 
-// de España/Local y extrae el día correcto para evitar desfases.
 function formatearFechaTurno(fechaVal) {
     if (!fechaVal) return "";
     const str = String(fechaVal);
     
-    // 1. Si la fecha ya viene pura desde el móvil (ej: "2026-10-12"), no se toca
     if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
     
-    // 2. Si viene de Google Sheets corrompida por el UTC (ej: "2026-10-11T22:00:00.000Z")
     try {
         const d = new Date(fechaVal);
         if (!isNaN(d)) {
-            // Pedimos a Javascript que extraiga el día según el reloj local de tu móvil
             const year = d.getFullYear();
             const month = String(d.getMonth() + 1).padStart(2, '0');
             const day = String(d.getDate()).padStart(2, '0');
-            return `${year}-${month}-${day}`; // ¡Magia! Día corregido.
+            return `${year}-${month}-${day}`;
         }
     } catch(e) {}
     
-    // Fallback de seguridad
     if (str.includes('T')) return str.split('T')[0];
     return str;
+}
+
+// Devuelve el emoticono del turno explícito o lo calcula según la hora del registro
+function obtenerIconoMomento(reg) {
+    if (reg.turno === "Mañana") return "🌅";
+    if (reg.turno === "Tarde") return "☀️";
+    if (reg.turno === "Noche") return "🌙";
+
+    try {
+        const d = new Date(reg.fecha);
+        if (!isNaN(d)) {
+            const hora = d.getHours();
+            if (hora >= 6 && hora < 14) return "🌅";
+            if (hora >= 14 && hora < 21) return "☀️";
+            return "🌙";
+        }
+    } catch(e) {}
+    return "☀️";
 }
 
 
@@ -414,8 +427,6 @@ function abrirModalEditarTurno(id) {
 
     document.getElementById('edit-turno-espacio').value = reserva.espacio || 'Cuarto de juegos';
     document.getElementById('edit-turno-horario').value = reserva.turno || 'Mañana';
-    
-    // Usamos nuestra nueva función a prueba de desfases
     document.getElementById('edit-turno-fecha').value = formatearFechaTurno(reserva.fecha);
 
     document.getElementById('modal-editar-turno').style.display = 'block';
@@ -435,7 +446,7 @@ document.getElementById('form-editar-turno').addEventListener('submit', async (e
     reservas[idx].persona = persona;
     reservas[idx].espacio = espacio;
     reservas[idx].turno = turno;
-    reservas[idx].fecha = fecha; // Puro YYYY-MM-DD
+    reservas[idx].fecha = fecha;
 
     reservas.sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
     localStorage.setItem('dvhome_reservas_cache', JSON.stringify(reservas));
@@ -494,6 +505,11 @@ function setVistaTurnos(vista) {
 function cambiarMes(delta) {
     fechaCalendario.setMonth(fechaCalendario.getMonth() + delta);
     renderTurnos();
+}
+
+function cambiarMesDetalle(delta) {
+    fechaCalendarioDetalle.setMonth(fechaCalendarioDetalle.getMonth() + delta);
+    renderDetalles();
 }
 
 function renderTurnos() {
@@ -655,6 +671,7 @@ function renderDetalles() {
         document.getElementById('det-ultima-vez').textContent = "--";
     }
 
+    // 1. TOP REALIZADORES
     let counts = {};
     DEFAULT_USERS.forEach(u => counts[u] = 0);
     regs.forEach(r => { if(counts[r.persona] !== undefined) counts[r.persona]++; });
@@ -679,6 +696,67 @@ function renderDetalles() {
         contenedorRank.innerHTML = '<div class="list-item"><span class="item-main" style="color:var(--text-secondary);">Nadie la ha realizado todavía.</span></div>';
     }
 
+    // 2. CALENDARIO MENSUAL DE LA TAREA
+    const gridCalDetalle = document.getElementById('detalle-calendar-days');
+    if (gridCalDetalle) {
+        gridCalDetalle.innerHTML = '';
+        try {
+            const year = fechaCalendarioDetalle.getFullYear();
+            const month = fechaCalendarioDetalle.getMonth();
+            const mesLabel = document.getElementById('mes-detalle-label');
+            if (mesLabel) mesLabel.textContent = fechaCalendarioDetalle.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+
+            const firstDayIndex = new Date(year, month, 1).getDay();
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            let startDay = firstDayIndex === 0 ? 6 : firstDayIndex - 1;
+
+            for (let i = 0; i < startDay; i++) {
+                gridCalDetalle.innerHTML += `<div class="cal-day empty"></div>`;
+            }
+
+            let hoyStr = "";
+            try {
+                const dHoy = new Date();
+                const tzH = dHoy.getTimezoneOffset() * 60000;
+                hoyStr = new Date(dHoy - tzH).toISOString().split('T')[0];
+            } catch(e) {}
+
+            const ordenTurnos = { "Mañana": 1, "Tarde": 2, "Noche": 3 };
+
+            for (let i = 1; i <= daysInMonth; i++) {
+                const dateObj = new Date(year, month, i);
+                const tzOffset = dateObj.getTimezoneOffset() * 60000;
+                const dateStr = new Date(dateObj - tzOffset).toISOString().split('T')[0];
+
+                let isToday = (dateStr === hoyStr) ? 'today' : '';
+
+                const regsDia = regs
+                    .filter(r => formatearFechaTurno(r.fecha) === dateStr)
+                    .sort((a, b) => {
+                        if (a.turno && b.turno && ordenTurnos[a.turno] && ordenTurnos[b.turno]) {
+                            return ordenTurnos[a.turno] - ordenTurnos[b.turno];
+                        }
+                        return new Date(a.fecha) - new Date(b.fecha);
+                    });
+
+                let tareasDiaHTML = '';
+                regsDia.forEach(r => {
+                    let icon = obtenerIconoMomento(r);
+                    let shortName = r.persona ? r.persona.substring(0, 4) : "";
+                    tareasDiaHTML += `<div class="cal-reserva" onclick="abrirModalEditar(${r.id})" style="cursor:pointer;">${icon} ${shortName}</div>`;
+                });
+
+                gridCalDetalle.innerHTML += `
+                    <div class="cal-day ${isToday}">
+                        <div class="cal-date">${i}</div>
+                        ${tareasDiaHTML}
+                    </div>
+                `;
+            }
+        } catch(e) {}
+    }
+
+    // 3. HISTORIAL ESPECÍFICO
     contenedorHist.innerHTML = '';
     if (regs.length === 0) {
         contenedorHist.innerHTML = '<div class="list-item"><span class="item-main" style="color:var(--text-secondary);">Sin historial.</span></div>';
@@ -826,7 +904,7 @@ function renderRanking() {
 
         div.innerHTML = `
             <div style="display: flex; align-items: center; gap: 15px;">
-                <span style="font-size: 20px; font-weight: bold; width: 25px; text-align: center;">${medalla}</span>
+                <span style="font-size: 20px; font-weight: bold; width: 25px; text-align center;">${medalla}</span>
                 <div>
                     <div class="item-main">${user.nombre}</div>
                     <div class="item-sub">${user.tareas} tareas realizadas</div>
