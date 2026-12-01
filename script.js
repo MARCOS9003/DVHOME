@@ -194,9 +194,16 @@ function actualizarDesplegableTareas() {
 }
 
 function validarRegistroPerro(tarea, persona, fecha, registroAnterior) {
-    const esDescanso = tarea === DESCANSO_PERRO;
-    const tieneLimite = tarea === "Pasear perro" && USUARIOS_CON_LIMITE_PASEO.has(persona);
-    if (!esDescanso && !tieneLimite) return true;
+    if (tarea === "Pasear perro" && USUARIOS_CON_LIMITE_PASEO.has(persona)) {
+        const fechaLimite = new Date();
+        fechaLimite.setDate(fechaLimite.getDate() - 2);
+        if (formatearFechaTurno(fecha) >= formatearFechaTurno(fechaLimite)) return true;
+
+        alert("Ha expirado el plazo de 2 días para declarar este paseo.");
+        return false;
+    }
+
+    if (tarea !== DESCANSO_PERRO) return true;
 
     if (cargandoRegistros) {
         alert("Espera a que se carguen los registros antes de guardar.");
@@ -208,27 +215,11 @@ function validarRegistroPerro(tarea, persona, fecha, registroAnterior) {
         return true;
     }
 
-    const diasRegistrados = new Set(registros
-        .filter(r => r !== registroAnterior && r.persona === persona && r.tarea === tarea)
-        .map(r => formatearFechaTurno(r.fecha)));
+    const yaRegistrado = registros.some(r => r !== registroAnterior &&
+        r.persona === persona && r.tarea === tarea && formatearFechaTurno(r.fecha) === dia);
+    if (!yaRegistrado) return true;
 
-    if (esDescanso) {
-        if (!diasRegistrados.has(dia)) return true;
-        alert(`${persona} ya tiene un descanso registrado ese día.`);
-        return false;
-    }
-
-    if (diasRegistrados.has(dia)) return true;
-    const lunes = new Date(`${dia}T12:00:00`);
-    lunes.setDate(lunes.getDate() - (lunes.getDay() + 6) % 7);
-    const domingo = new Date(lunes);
-    domingo.setDate(domingo.getDate() + 6);
-    const inicio = formatearFechaTurno(lunes);
-    const fin = formatearFechaTurno(domingo);
-    const diasSemana = [...diasRegistrados].filter(d => d >= inicio && d <= fin);
-    if (diasSemana.length < 2) return true;
-
-    alert(`${persona} ya ha registrado paseos en dos días de esa semana.`);
+    alert(`${persona} ya tiene un descanso registrado ese día.`);
     return false;
 }
 
