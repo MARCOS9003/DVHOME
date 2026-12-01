@@ -1,5 +1,7 @@
 const API_URL = "https://script.google.com/macros/s/AKfycbxZ0ZUpiwGT-_c67PJM6mOEkr_e6zrQf3RCUbc7EyP2QtaWLoH-PImuysHbSM9eHeoOsQ/exec";
 const DEFAULT_USERS = ["Marcos", "Jimena", "Mamá", "Papá", "Patricia"];
+const DESCANSO_PERRO = "Descanso perro";
+const USUARIOS_CON_LIMITE_PASEO = new Set(["Patricia", "Jimena"]);
 
 const UMBRALES = {
     "Pasear perro": 2,
@@ -43,10 +45,14 @@ if (Array.isArray(tareas)) {
         const perro = tareas.splice(idxPerro, 1)[0];
         tareas.unshift(perro);
     }
+    const descanso = tareas.find(t => t.nombre === DESCANSO_PERRO);
+    if (descanso) descanso.puntos = 0;
+    else tareas.push({ nombre: DESCANSO_PERRO, puntos: 0 });
     localStorage.setItem('dvhome_tareas', JSON.stringify(tareas));
 }
 
 let registros = [];
+let cargandoRegistros = true;
 let reservas = [];
 try {
     const rawReservas = localStorage.getItem('dvhome_reservas_cache');
@@ -75,6 +81,7 @@ async function cargarDatosDesdeGoogle() {
     try {
         const response = await fetch(API_URL);
         const data = await response.json();
+        if (!response.ok || data.status !== 'success') throw new Error("Error cargando los registros");
 
         if (data.status === 'success') {
             registros = (data.registros || [])
@@ -94,9 +101,13 @@ async function cargarDatosDesdeGoogle() {
             }
         }
     } catch (error) {
-        try { registros = JSON.parse(localStorage.getItem('dvhome_registros_cache')) || []; } catch(e){ registros = []; }
+        try {
+            const cache = JSON.parse(localStorage.getItem('dvhome_registros_cache'));
+            registros = Array.isArray(cache) ? cache : [];
+        } catch(e){ registros = []; }
         try { reservas = JSON.parse(localStorage.getItem('dvhome_reservas_cache')) || []; } catch(e){ reservas = []; }
     } finally {
+        cargandoRegistros = false;
         renderAll();
     }
 }
@@ -168,7 +179,7 @@ function actualizarDesplegableTareas() {
             if(selectTarea) {
                 let opt = document.createElement('option');
                 opt.value = task.nombre;
-                opt.textContent = `${task.nombre} (${task.puntos} pts)`;
+                opt.textContent = task.nombre === DESCANSO_PERRO ? task.nombre : `${task.nombre} (${task.puntos} pts)`;
                 selectTarea.appendChild(opt);
             }
             if(selectDetalleTarea) {
@@ -180,6 +191,45 @@ function actualizarDesplegableTareas() {
         });
     }
     if(selectTarea) selectTarea.dispatchEvent(new Event('change'));
+}
+
+function validarRegistroPerro(tarea, persona, fecha, registroAnterior) {
+    const esDescanso = tarea === DESCANSO_PERRO;
+    const tieneLimite = tarea === "Pasear perro" && USUARIOS_CON_LIMITE_PASEO.has(persona);
+    if (!esDescanso && !tieneLimite) return true;
+
+    if (cargandoRegistros) {
+        alert("Espera a que se carguen los registros antes de guardar.");
+        return false;
+    }
+
+    const dia = formatearFechaTurno(fecha);
+    if (registroAnterior?.persona === persona && formatearFechaTurno(registroAnterior.fecha) === dia) {
+        return true;
+    }
+
+    const diasRegistrados = new Set(registros
+        .filter(r => r !== registroAnterior && r.persona === persona && r.tarea === tarea)
+        .map(r => formatearFechaTurno(r.fecha)));
+
+    if (esDescanso) {
+        if (!diasRegistrados.has(dia)) return true;
+        alert(`${persona} ya tiene un descanso registrado ese día.`);
+        return false;
+    }
+
+    if (diasRegistrados.has(dia)) return true;
+    const lunes = new Date(`${dia}T12:00:00`);
+    lunes.setDate(lunes.getDate() - (lunes.getDay() + 6) % 7);
+    const domingo = new Date(lunes);
+    domingo.setDate(domingo.getDate() + 6);
+    const inicio = formatearFechaTurno(lunes);
+    const fin = formatearFechaTurno(domingo);
+    const diasSemana = [...diasRegistrados].filter(d => d >= inicio && d <= fin);
+    if (diasSemana.length < 2) return true;
+
+    alert(`${persona} ya ha registrado paseos en dos días de esa semana.`);
+    return false;
 }
 
 document.getElementById('form-tarea').addEventListener('submit', async (e) => {
@@ -204,6 +254,8 @@ document.getElementById('form-tarea').addEventListener('submit', async (e) => {
     } else {
         fechaRegistro = fechaManual ? new Date(fechaManual).toISOString() : new Date().toISOString();
     }
+
+    if (!validarRegistroPerro(tareaNombre, persona, fechaRegistro)) return;
 
     const nuevoRegistro = {
         id: Date.now(),
@@ -236,6 +288,10 @@ document.getElementById('form-tarea').addEventListener('submit', async (e) => {
 document.getElementById('form-nueva-tarea').addEventListener('submit', (e) => {
     e.preventDefault();
     const nombre = document.getElementById('input-nueva-tarea').value;
+    if (nombre.trim().toLowerCase() === DESCANSO_PERRO.toLowerCase()) {
+        alert("Descanso perro ya está en el catálogo.");
+        return;
+    }
     const puntos = document.getElementById('input-puntos-tarea').value;
     tareas.push({ nombre: nombre, puntos: Number(puntos) });
     localStorage.setItem('dvhome_tareas', JSON.stringify(tareas));
@@ -285,8 +341,11 @@ document.getElementById('form-editar-registro').addEventListener('submit', async
     const idx = registros.findIndex(r => r.id === id);
     if (idx === -1) return;
 
+    const fecha = new Date(fechaManual).toISOString();
+    if (!validarRegistroPerro(registros[idx].tarea, persona, fecha, registros[idx])) return;
+
     registros[idx].persona = persona;
-    registros[idx].fecha = new Date(fechaManual).toISOString();
+    registros[idx].fecha = fecha;
     if (registros[idx].tarea === 'Pasear perro') registros[idx].turno = document.getElementById('edit-turno').value;
 
     localStorage.setItem('dvhome_registros_cache', JSON.stringify(registros));
@@ -347,6 +406,7 @@ function formatearFechaTurno(fechaVal) {
 
 // Devuelve el emoticono del turno explícito o lo calcula según la hora del registro
 function obtenerIconoMomento(reg) {
+    if (reg.tarea === DESCANSO_PERRO) return "💤";
     if (reg.turno === "Mañana") return "🌅";
     if (reg.turno === "Tarde") return "☀️";
     if (reg.turno === "Noche") return "🌙";
@@ -508,7 +568,7 @@ function cambiarMes(delta) {
 }
 
 function cambiarMesDetalle(delta) {
-    fechaCalendarioDetalle.setMonth(fechaCalendarioDetalle.getMonth() + delta);
+    fechaCalendarioDetalle.setMonth(fechaCalendarioDetalle.getMonth() + delta, 1);
     renderDetalles();
 }
 
@@ -656,6 +716,9 @@ function renderDetalles() {
     
     const tareaObj = selectDetalle.value;
     const regs = registros.filter(r => r.tarea === tareaObj);
+    const esDescanso = tareaObj === DESCANSO_PERRO;
+    document.getElementById('det-total-etiqueta').textContent = esDescanso ? 'Descansos registrados' : 'Veces';
+    document.getElementById('detalle-ranking-titulo').textContent = esDescanso ? 'Días de descanso por persona' : '🏆 Top Realizadores';
 
     document.getElementById('det-total-veces').textContent = regs.length;
 
@@ -683,10 +746,11 @@ function renderDetalles() {
         if (user.total > 0) {
             const div = document.createElement('div');
             div.className = 'list-item';
-            let medalla = index === 0 ? '👑' : '';
+            let medalla = !esDescanso && index === 0 ? '👑' : '';
+            const unidad = esDescanso ? (user.total === 1 ? 'día' : 'días') : 'veces';
             div.innerHTML = `
                 <div class="item-main">${medalla} ${user.nombre}</div>
-                <div class="item-score" style="color:var(--text-primary); font-size: 16px;">${user.total} veces</div>
+                <div class="item-score" style="color:var(--text-primary); font-size: 16px;">${user.total} ${unidad}</div>
             `;
             contenedorRank.appendChild(div);
         }
@@ -743,7 +807,7 @@ function renderDetalles() {
                 regsDia.forEach(r => {
                     let icon = obtenerIconoMomento(r);
                     let shortName = r.persona ? r.persona.substring(0, 4) : "";
-                    tareasDiaHTML += `<div class="cal-reserva" onclick="abrirModalEditar(${r.id})" style="cursor:pointer;">${icon} ${shortName}</div>`;
+                    tareasDiaHTML += `<div class="cal-reserva" title="${esDescanso ? r.persona : ''}" onclick="abrirModalEditar(${r.id})" style="cursor:pointer;">${icon} ${shortName}</div>`;
                 });
 
                 gridCalDetalle.innerHTML += `
@@ -830,6 +894,7 @@ function renderSugerencias() {
 
     if (Array.isArray(tareas)) {
         tareas.forEach(t => {
+            if (t.nombre === DESCANSO_PERRO) return;
             const limiteDias = UMBRALES[t.nombre] || 7; 
             const misRegistros = registros.filter(r => r.persona === miUsuario && r.tarea === t.nombre);
 
@@ -875,7 +940,7 @@ function renderRanking() {
     DEFAULT_USERS.forEach(u => scores[u] = { puntos: 0, tareas: 0 });
 
     registros.forEach(reg => {
-        if(scores[reg.persona]) {
+        if(reg.tarea !== DESCANSO_PERRO && scores[reg.persona]) {
             scores[reg.persona].puntos += reg.puntos;
             scores[reg.persona].tareas += 1;
         }
